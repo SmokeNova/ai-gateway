@@ -1,0 +1,173 @@
+name: Gateway Upstream Sync
+
+on:
+  schedule:
+    # Weekly on Monday at 06:00 UTC
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Specific upstream release tag to merge (defaults to newest v*.*.* tag)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    name: Sync latest upstream release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GATEWAY_SYNC_TOKEN || github.token }}
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Configure git remotes and identity
+        run: |
+          set -euo pipefail
+          git config user.name "gateway-sync-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git config remote.origin.tagOpt --no-tags
+          git config push.followTags false
+          if git remote get-url upstream >/dev/null 2>&1; then
+            git remote set-url upstream https://github.com/tashfeenahmed/freellmapi.git
+          else
+            git remote add upstream https://github.com/tashfeenahmed/freellmapi.git
+          fi
+          git fetch upstream --tags
+
+      - name: Resolve target upstream tag
+        id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$INPUT_TAG" ]]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+          fi
+          if [[ -z "$TAG" ]]; then
+            echo "No upstream release tag found." >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "$TAG" main; then
+            echo "already_merged=true" >> "$GITHUB_OUTPUT"
+            echo "Upstream $TAG is already merged into main."
+          else
+            echo "already_merged=false" >> "$GITHUB_OUTPUT"
+            echo "Upstream $TAG is ready to merge into main."
+          fi
+
+      - name: Attempt merge and run checks
+        if: steps.resolve.outputs.already_merged == 'false'
+        id: merge
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GATEWAY_SYNC_TOKEN || github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          BRANCH="upstream-sync/${TAG}"
+          CONFLICT_BRANCH="upstream-sync/${TAG}-conflict"
+          git checkout -B "$BRANCH" main
+
+          if git merge --no-ff --no-edit "$TAG" -m "Merge upstream ${TAG}"; then
+            echo "clean=true" >> "$GITHUB_OUTPUT"
+
+            NEW_WORKFLOWS="$(git diff --name-only --diff-filter=A "main...${BRANCH}" -- '.github/workflows/' | tr '\n' ',' | sed 's/,$//')"
+            echo "new_workflows=${NEW_WORKFLOWS}" >> "$GITHUB_OUTPUT"
+
+            npm ci
+            LINT_OK="pass"
+            BUILD_OK="pass"
+            GW_TESTS_OK="pass"
+            FULL_TESTS_OK="pass"
+
+            npm run lint || LINT_OK="fail"
+            npm run build || BUILD_OK="fail"
+            npm test -w server -- src/__tests__/gateway || GW_TESTS_OK="fail"
+            npm test || FULL_TESTS_OK="fail"
+
+            git push -f -u origin "$BRANCH"
+
+            EXISTING_PR="$(gh pr list -R "$REPO" --state open --head "$BRANCH" --json url --jq '.[0].url // empty')"
+            if [[ -z "$EXISTING_PR" ]]; then
+              BODY_FILE="$(mktemp)"
+              printf '%s\n' \
+                "Automated upstream sync for [freellmapi ${TAG}](https://github.com/tashfeenahmed/freellmapi/releases/tag/${TAG})." \
+                "" \
+                "### Verification summary" \
+                "- \`npm run lint\`: **${LINT_OK}**" \
+                "- \`npm run build\`: **${BUILD_OK}**" \
+                "- Gateway tests (\`src/__tests__/gateway\`): **${GW_TESTS_OK}**" \
+                "- Full suite (\`npm test\`): **${FULL_TESTS_OK}**" \
+                "- Newly added workflows in \`.github/workflows/\`: ${NEW_WORKFLOWS:-none}" \
+                "" \
+                "### Review checklist" \
+                "- Inspect any newly added upstream workflows and disable release workflows if needed (\`gh workflow disable ...\`)." \
+                "- Check \`route-inventory.test.ts\` for any new upstream mount points." \
+                "- Review upstream release notes for new headers or stateful features." \
+                > "$BODY_FILE"
+              gh pr create -R "$REPO" --base main --head "$BRANCH" \
+                --title "Merge upstream ${TAG}" \
+                --body-file "$BODY_FILE"
+              rm -f "$BODY_FILE"
+            fi
+          else
+            CONFLICTS="$(git diff --name-only --diff-filter=U | sed 's/^/- `/;s/$/`/' || true)"
+            git merge --abort || true
+            git push -f origin "${TAG}:refs/heads/${CONFLICT_BRANCH}"
+
+            EXISTING_PR="$(gh pr list -R "$REPO" --state open --head "$CONFLICT_BRANCH" --json url --jq '.[0].url // empty')"
+            if [[ -z "$EXISTING_PR" ]]; then
+              BODY_FILE="$(mktemp)"
+              {
+                printf '%s\n' \
+                  "Automated merge of upstream [freellmapi ${TAG}](https://github.com/tashfeenahmed/freellmapi/releases/tag/${TAG}) hit conflicts and was aborted." \
+                  "" \
+                  "### Conflicting files"
+                if [[ -n "$CONFLICTS" ]]; then
+                  printf '%s\n' "$CONFLICTS"
+                else
+                  printf '%s\n' "(none detected)"
+                fi
+                printf '%s\n' \
+                  "" \
+                  "### How to resolve locally" \
+                  "\`\`\`sh" \
+                  "git fetch upstream --tags" \
+                  "git switch -c ${BRANCH} main" \
+                  "git merge --no-ff ${TAG}" \
+                  "# Keep upstream changes on touchpoint files and re-apply // GATEWAY: markers" \
+                  "npm ci && npm run lint && npm run build && npm test" \
+                  "git push -u origin ${BRANCH}" \
+                  "\`\`\`"
+              } > "$BODY_FILE"
+              gh pr create -R "$REPO" --draft --base main --head "$CONFLICT_BRANCH" \
+                --title "Merge upstream ${TAG} (conflicts)" \
+                --body-file "$BODY_FILE"
+              rm -f "$BODY_FILE"
+            fi
+          fi
+
+      - name: Ping healthchecks.io sync heartbeat
+        if: always() && env.HEARTBEAT_URL != ''
+        env:
+          HEARTBEAT_URL: ${{ secrets.HEALTHCHECKS_SYNC_URL }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [[ "$JOB_STATUS" == "success" ]]; then
+            curl -fsS -m 10 --retry 3 "$HEARTBEAT_URL" >/dev/null
+          else
+            curl -fsS -m 10 --retry 2 "${HEARTBEAT_URL%/}/fail" >/dev/null || true
+          fi
