@@ -24,6 +24,13 @@ export interface GatewayRuntime {
   config: GatewayConfig;
   /** Optional override for public-port per-IP rate limiting (0 disables). */
   publicIpRpm?: number;
+  /** M5 alert & retention settings (optional so tests need not pass them). */
+  discordWebhookUrl?: string | null;
+  alertIntervalMs?: number;
+  alertCooldownMs?: number;
+  backupMaxAgeMs?: number;
+  backupPath?: string | null;
+  logRetentionDays?: number;
 }
 
 export function createGatewayApp(config: Config, runtime: GatewayRuntime) {
@@ -63,7 +70,17 @@ export function loadGatewayRuntime(config: Config, env: NodeJS.ProcessEnv = proc
   assertServerModeSafe(config, gw, env);
   const gatewayConfig = loadGatewayConfig(gw.configPath!);
   warnAboutChains(gatewayConfig);
-  return { adminPort: gw.adminPort!, adminHost: gw.adminHost, config: gatewayConfig };
+  return {
+    adminPort: gw.adminPort!,
+    adminHost: gw.adminHost,
+    config: gatewayConfig,
+    discordWebhookUrl: gw.discordWebhookUrl,
+    alertIntervalMs: gw.alertIntervalMs,
+    alertCooldownMs: gw.alertCooldownMs,
+    backupMaxAgeMs: gw.backupMaxAgeMs,
+    backupPath: gw.backupPath,
+    logRetentionDays: gw.logRetentionDays,
+  };
 }
 
 /**

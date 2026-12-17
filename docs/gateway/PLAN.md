@@ -415,8 +415,8 @@ ai-gateway/                     (GitHub fork of freellmapi)
 - ✅ [INTEGRATION.md](INTEGRATION.md): auth, lanes, error contract, retry/deadline rules, the generic "compose lanes" pattern (§6.4), OpenAI SDK and Vercel AI SDK snippets, "keys on the server only".
 - **App migrations happen in each app's repo**, against INTEGRATION.md. For NOOM that's a new provider behind its existing transcription port; NOOM's request shape may change to fit the gateway's general API, never the other way round.
 
-### M5: Alerts and runbooks (1 day)
-- `gateway/alerts.ts` (§6.5), retention, [RUNBOOK.md](RUNBOOK.md): add an app, rotate an app key, rotate a provider key, restore, roll back, apply an urgent upstream security fix.
+### M5: Alerts and runbooks ✅ — detailed plan: [milestones/M5.md](milestones/M5.md)
+- ✅ `gateway/alerts.ts` (§6.5), `gateway/retention.ts`, `.github/workflows/gateway-nightly-smoke.yml`, and [RUNBOOK.md](RUNBOOK.md): add an app, rotate an app key, rotate a provider key, restore, roll back, apply an urgent upstream security fix, and alert response.
 
 ### M6 (optional, later): Dashboard Apps page (2–3 days)
 - Apps page (policy, lanes, per-app charts) and an App filter on Analytics, under `client/src/gateway/`, against the gateway admin API.
