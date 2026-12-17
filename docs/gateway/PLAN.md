@@ -409,10 +409,10 @@ ai-gateway/                     (GitHub fork of freellmapi)
 - Gateway tables and migrations; limit checks in the gate; admission insert + `close` completion; boot-time `interrupted` sweep; response tap for tokens and stream errors; config loader; admin policy API; per-app analytics; gate-served filtered `/v1/models`.
 - **Tests:** 403 for disallowed lane/endpoint; 429 per limit with correct `Retry-After`; aborted and in-flight requests count; a burst can't exceed `max_rpd`/`max_concurrent`; counts survive restarts; one row per request even with fallbacks; rejected requests don't count.
 
-### M4: Lanes and integration guide (2–3 days)
-- Lane seeding boot step (`gw-*` profiles, `auto_include_new_models=0`), lane rewrite (chat → profile, embeddings → family, STT → `auto`), modality rule, 422 behaviour, the `google.ts` `input_audio` patch (+ upstream PR).
-- **Tests:** vision, audio, tools and json_schema filtering; a lane's fallback never leaves its capability set.
-- [INTEGRATION.md](INTEGRATION.md): auth, lanes, error contract, retry/deadline rules, the generic "compose lanes" pattern (§6.4), OpenAI SDK and Vercel AI SDK snippets, "keys on the server only".
+### M4: Lanes and integration guide ✅ — detailed plan: [milestones/M4.md](milestones/M4.md)
+- ✅ Lane seeding boot step (`gw-*` profiles, `auto_include_new_models=0`), lane rewrite + response rewrite (`lane:*`), modality guard (`422 no_capable_model`), audio-adapter checks, and the `google.ts` `input_audio` patch.
+- ✅ **Tests:** `lanes-seed.test.ts`, `gate-modality.test.ts`, `response-rewrite.test.ts`, `audio-lanes.test.ts`, and `GoogleProvider` `input_audio` coverage.
+- ✅ [INTEGRATION.md](INTEGRATION.md): auth, lanes, error contract, retry/deadline rules, the generic "compose lanes" pattern (§6.4), OpenAI SDK and Vercel AI SDK snippets, "keys on the server only".
 - **App migrations happen in each app's repo**, against INTEGRATION.md. For NOOM that's a new provider behind its existing transcription port; NOOM's request shape may change to fit the gateway's general API, never the other way round.
 
 ### M5: Alerts and runbooks (1 day)

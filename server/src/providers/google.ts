@@ -405,6 +405,54 @@ async function imageUrlToInlineData(url: string): Promise<{ mimeType: string; da
   return null;
 }
 
+// GATEWAY: MIME types for OpenAI-style `input_audio.format` values forwarded to Gemini.
+const AUDIO_FORMAT_TO_MIME: Record<string, string> = {
+  wav: 'audio/wav',
+  mp3: 'audio/mpeg',
+  mpeg: 'audio/mpeg',
+  ogg: 'audio/ogg',
+  oga: 'audio/ogg',
+  opus: 'audio/opus',
+  flac: 'audio/flac',
+  aac: 'audio/aac',
+  m4a: 'audio/mp4',
+  mp4: 'audio/mp4',
+  webm: 'audio/webm',
+  aiff: 'audio/aiff',
+  pcm: 'audio/L16',
+  pcm16: 'audio/L16',
+  l16: 'audio/L16',
+};
+
+function audioBlockToInlineData(block: unknown): { mimeType: string; data: string } | null {
+  if (!block || typeof block !== 'object') return null;
+  const b = block as {
+    type?: unknown;
+    input_audio?: { data?: unknown; format?: unknown; url?: unknown };
+    audio_url?: { url?: unknown };
+  };
+  const rawData = typeof b.input_audio?.data === 'string' ? b.input_audio.data.trim() : '';
+  const rawFormat = typeof b.input_audio?.format === 'string' ? b.input_audio.format.trim().toLowerCase() : '';
+  const rawUrl = typeof b.input_audio?.url === 'string'
+    ? b.input_audio.url.trim()
+    : typeof b.audio_url?.url === 'string'
+      ? b.audio_url.url.trim()
+      : '';
+
+  const dataUriSource = rawData.startsWith('data:') ? rawData : rawUrl.startsWith('data:') ? rawUrl : '';
+  if (dataUriSource) {
+    const match = /^data:([^;,]+)(?:;[^,]*)?;base64,(.+)$/i.exec(dataUriSource);
+    if (!match) return null;
+    return { mimeType: match[1].trim(), data: match[2].trim() };
+  }
+
+  if (!rawData) return null;
+  const mimeType = rawFormat
+    ? (AUDIO_FORMAT_TO_MIME[rawFormat] ?? (rawFormat.includes('/') ? rawFormat : `audio/${rawFormat}`))
+    : 'audio/wav';
+  return { mimeType, data: rawData };
+}
+
 // Build Gemini parts for a user message: joined text first, then any images as
 // inlineData. Non-array content (string/null) collapses to a single text part.
 async function userContentToParts(content: ChatMessage['content']): Promise<GeminiPart[]> {
@@ -415,6 +463,12 @@ async function userContentToParts(content: ChatMessage['content']): Promise<Gemi
   if (Array.isArray(content)) {
     for (const block of content) {
       const type = (block as { type?: string })?.type;
+      // GATEWAY: forward OpenAI `input_audio` / `audio_url` parts as Gemini `inlineData`.
+      if (type === 'input_audio' || type === 'audio_url') {
+        const audioData = audioBlockToInlineData(block);
+        if (audioData) parts.push({ inlineData: audioData });
+        continue;
+      }
       if (type !== 'image_url' && type !== 'image') continue;
       const url = extractImageUrl(block);
       if (!url) continue;

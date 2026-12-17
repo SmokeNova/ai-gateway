@@ -58,15 +58,17 @@ describe('lane allowlist', () => {
 
   it('rewrites a chat lane to its upstream chain', async () => {
     const res = await call(h.publicUrl, 'POST', '/v1/chat/completions', { key: chatKey, body: chat('lane:smart') });
-    expect(JSON.stringify(res.body)).toContain("Profile 'gwtest-smart' not found");
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).toContain("Lane 'lane:smart'");
+    expect(JSON.stringify(res.body)).not.toContain('gwtest-smart');
   });
 
   it('rewrites an embeddings lane to its upstream family', async () => {
     const res = await call(h.publicUrl, 'POST', '/v1/embeddings', { key: embedKey, body: { model: 'lane:embed-test', input: 'hi' } });
-    // Upstream rejects the unknown test family by name, proving it saw the rewrite.
+    // Upstream rejected the unknown test family and response rewrite masked it back to the lane ID.
     expect(res.status).toBeGreaterThanOrEqual(400);
-    expect(JSON.stringify(res.body)).toContain('gwtest-family');
-    expect(JSON.stringify(res.body)).not.toContain('lane:embed-test');
+    expect(JSON.stringify(res.body)).toContain('lane:embed-test');
+    expect(JSON.stringify(res.body)).not.toContain('gwtest-family');
   });
 
   it("another app's chat lane on the embeddings endpoint → 403", async () => {

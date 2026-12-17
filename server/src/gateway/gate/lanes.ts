@@ -26,7 +26,7 @@ export function upstreamTarget(lane: Lane): string | null {
 }
 
 export type LaneResult =
-  | { ok: true; laneId: string; upstreamModel: string }
+  | { ok: true; laneId: string; upstreamModel: string; lane: Lane }
   | { ok: false; status: number; code: string; message: string };
 
 export function resolveLane(
@@ -56,5 +56,5 @@ export function resolveLane(
   if (!target) {
     return { ok: false, status: 400, code: 'lane_wrong_endpoint', message: `${model} has no target for this endpoint` };
   }
-  return { ok: true, laneId: model, upstreamModel: target };
+  return { ok: true, laneId: model, upstreamModel: target, lane };
 }

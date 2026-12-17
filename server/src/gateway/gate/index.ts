@@ -15,6 +15,7 @@ import { authenticateApp } from './auth.js';
 import { sendGatewayError, sendNotFound } from './errors.js';
 import { neutraliseRequestHeaders, stripInternalResponseHeaders } from './headers.js';
 import { allowedEndpoints, resolveLane } from './lanes.js';
+import { checkLaneModalities } from './modality.js';
 import { installResponseTap } from './response-tap.js';
 import { isBlockedEverywhere, matchPublicRoute, type PublicRoute } from './routes.js';
 
@@ -154,12 +155,18 @@ function handlePublic(
         });
       }
       neutraliseRequestHeaders(req, admitted.requestId);
-      installResponseTap(res, { db, requestId: admitted.requestId, admittedAtMs: admitted.admittedAtMs });
+      const laneId = sttLane ?? 'lane:stt';
+      installResponseTap(res, {
+        db,
+        requestId: admitted.requestId,
+        admittedAtMs: admitted.admittedAtMs,
+        rewrite: { laneId, endpoint, upstreamTarget: null },
+      });
       res.locals.gateway = {
         requestId: admitted.requestId,
         app: app.name,
         profileId: app.profileId,
-        lane: sttLane ?? 'lane:stt',
+        lane: laneId,
       };
       return next(); // multipart STT: permitted by path, upstream parses it
     }
@@ -202,6 +209,18 @@ function handlePublic(
         return sendGatewayError(res, lane.status, type, lane.code, lane.message);
       }
 
+      const modalityCheck = checkLaneModalities(db, lane.laneId, lane.lane, body);
+      if (!modalityCheck.ok) {
+        logRejectedRequest(db, {
+          profileId: app.profileId,
+          lane: lane.laneId,
+          endpoint,
+          statusCode: modalityCheck.status,
+          errorCode: modalityCheck.code,
+        });
+        return sendGatewayError(res, modalityCheck.status, 'invalid_request_error', modalityCheck.code, modalityCheck.message);
+      }
+
       const admitted = admitRequest(db, {
         profileId: app.profileId,
         lane: lane.laneId,
@@ -215,7 +234,12 @@ function handlePublic(
       }
 
       neutraliseRequestHeaders(req, admitted.requestId);
-      installResponseTap(res, { db, requestId: admitted.requestId, admittedAtMs: admitted.admittedAtMs });
+      installResponseTap(res, {
+        db,
+        requestId: admitted.requestId,
+        admittedAtMs: admitted.admittedAtMs,
+        rewrite: { laneId: lane.laneId, endpoint, upstreamTarget: lane.upstreamModel },
+      });
       body.model = lane.upstreamModel;
       res.locals.gateway = {
         requestId: admitted.requestId,
