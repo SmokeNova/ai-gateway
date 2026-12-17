@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Forced-command SSH wrapper for CI deploys (/home/deploy/.ssh/authorized_keys):
+#   command="/srv/gateway/bin/deploy-cmd",restrict <ssh-pubkey>
+#
+# Accepts ONLY:
+#   deploy gateway-vX.Y.Z
+#   rollback gateway-vX.Y.Z
+set -euo pipefail
+
+cmd="${SSH_ORIGINAL_COMMAND:-}"
+if [[ "$cmd" =~ ^(deploy|rollback)\ (gateway-v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+  action="${BASH_REMATCH[1]}"
+  tag="${BASH_REMATCH[2]}"
+  exec "${DEPLOY_SCRIPT:-/srv/gateway/bin/deploy.sh}" "$action" "$tag"
+fi
+
+echo "Rejected SSH command: '${cmd}'. Expected '(deploy|rollback) gateway-vX.Y.Z'." >&2
+exit 1

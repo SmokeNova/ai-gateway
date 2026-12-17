@@ -1,0 +1,240 @@
+name: Gateway Deploy
+
+on:
+  push:
+    tags: ['gateway-v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and deploy (e.g. gateway-v0.1.0)'
+        required: true
+        type: string
+      platforms:
+        description: 'Target architecture(s) to build'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - linux/amd64
+          - linux/arm64
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  prepare:
+    name: Resolve release target
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      image: ${{ steps.meta.outputs.image }}
+      is_stable: ${{ steps.meta.outputs.is_stable }}
+      matrix: ${{ steps.meta.outputs.matrix }}
+    steps:
+      - name: Resolve tag, image, and platform matrix
+        id: meta
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          if [[ ! "$TAG" =~ ^gateway-v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]]; then
+            echo "Invalid release tag '$TAG' (expected gateway-vX.Y.Z)" >&2
+            exit 1
+          fi
+          OWNER_LOWER="$(printf '%s' '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          IMAGE="ghcr.io/${OWNER_LOWER}/ai-gateway"
+          IS_STABLE="true"
+          if [[ "$TAG" == *-* && "$TAG" != gateway-v*-* ]] || [[ "${TAG#gateway-v}" == *-* ]]; then
+            IS_STABLE="false"
+          fi
+
+          PLATFORMS="${{ github.event_name == 'workflow_dispatch' && inputs.platforms || 'all' }}"
+          case "$PLATFORMS" in
+            all)
+              MATRIX='[{"platform":"linux/amd64","runner":"ubuntu-24.04"},{"platform":"linux/arm64","runner":"ubuntu-24.04-arm"}]'
+              ;;
+            linux/amd64)
+              MATRIX='[{"platform":"linux/amd64","runner":"ubuntu-24.04"}]'
+              ;;
+            linux/arm64)
+              MATRIX='[{"platform":"linux/arm64","runner":"ubuntu-24.04-arm"}]'
+              ;;
+            *)
+              echo "Unsupported platforms selection: $PLATFORMS" >&2
+              exit 1
+              ;;
+          esac
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "is_stable=$IS_STABLE" >> "$GITHUB_OUTPUT"
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.platform }})
+    needs: [prepare]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+
+      - name: Platform slug
+        run: |
+          platform="${{ matrix.platform }}"
+          echo "PLATFORM_PAIR=${platform//\//-}" >> "$GITHUB_ENV"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            FREELLMAPI_COMMIT_SHA=${{ github.sha }}
+          cache-from: type=gha,scope=gateway-${{ env.PLATFORM_PAIR }}
+          cache-to: type=gha,mode=max,scope=gateway-${{ env.PLATFORM_PAIR }}
+          outputs: type=image,name=${{ needs.prepare.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+
+      - name: Export digest
+        run: |
+          mkdir -p "${{ runner.temp }}/digests"
+          digest="${{ steps.build.outputs.digest }}"
+          touch "${{ runner.temp }}/digests/${digest#sha256:}"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gateway-digests-${{ env.PLATFORM_PAIR }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: Publish image manifest
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: gateway-digests-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create manifest list and push
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          IMAGE="${{ needs.prepare.outputs.image }}"
+          TAG="${{ needs.prepare.outputs.tag }}"
+          SHORT_SHA="$(printf '%s' '${{ github.sha }}' | cut -c1-7)"
+          TAGS=(-t "${IMAGE}:${TAG}" -t "${IMAGE}:sha-${SHORT_SHA}")
+          if [[ "${{ needs.prepare.outputs.is_stable }}" == "true" ]]; then
+            TAGS+=(-t "${IMAGE}:latest")
+          fi
+          docker buildx imagetools create "${TAGS[@]}" $(printf "${IMAGE}@sha256:%s " *)
+          docker buildx imagetools inspect "${IMAGE}:${TAG}"
+
+  deploy:
+    name: Deploy to VM over Tailscale
+    needs: [prepare, merge]
+    if: vars.GATEWAY_SSH_HOST != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Trigger forced-command deploy
+        env:
+          SSH_KEY: ${{ secrets.GATEWAY_DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ vars.GATEWAY_SSH_KNOWN_HOSTS }}
+          SSH_HOST: ${{ vars.GATEWAY_SSH_HOST }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          install -d -m 0700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
+          chmod 0600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 0644 ~/.ssh/known_hosts
+          ssh -i ~/.ssh/id_deploy -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            "deploy@${SSH_HOST}" "deploy ${TAG}"
+
+  verify-exposure:
+    name: External exposure checks (outside tailnet)
+    needs: [deploy]
+    if: vars.GATEWAY_DOMAIN != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check public HTTP surface
+        env:
+          DOMAIN: ${{ vars.GATEWAY_DOMAIN }}
+        run: |
+          set -euo pipefail
+          base="https://${DOMAIN}"
+          livez="$(curl -fsS --max-time 15 "${base}/livez")"
+          compact="$(printf '%s' "$livez" | tr -d '[:space:]')"
+          if [[ "$compact" != '{"status":"ok"}' ]]; then
+            echo "Unexpected /livez response: $compact" >&2
+            exit 1
+          fi
+
+          for p in /api/ping /mcp /v1beta/x /; do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 "${base}${p}")"
+            if [[ "$code" != "404" ]]; then
+              echo "Expected 404 for ${p}, got ${code}" >&2
+              exit 1
+            fi
+          done
+
+          models_body="$(mktemp)"
+          code="$(curl -sS -o "$models_body" -w '%{http_code}' --max-time 15 "${base}/v1/models")"
+          if [[ "$code" != "401" ]] || ! grep -q 'invalid_api_key' "$models_body"; then
+            echo "Expected 401 invalid_api_key for keyless /v1/models, got ${code}" >&2
+            exit 1
+          fi
+
+      - name: Verify non-public ports are closed
+        if: vars.GATEWAY_PUBLIC_IP != ''
+        env:
+          PUBLIC_IP: ${{ vars.GATEWAY_PUBLIC_IP }}
+        run: |
+          set -euo pipefail
+          for port in 3001 3002 8443 22; do
+            if nc -z -w 3 "$PUBLIC_IP" "$port" 2>/dev/null; then
+              echo "Port ${port} on ${PUBLIC_IP} is unexpectedly reachable from outside!" >&2
+              exit 1
+            fi
+          done

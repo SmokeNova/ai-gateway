@@ -1,0 +1,11 @@
+[Unit]
+Description=Upload encrypted AI gateway SQLite backup to B2
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=deploy
+Group=deploy
+EnvironmentFile=/srv/gateway/.env
+ExecStart=/srv/gateway/bin/backup-b2.sh

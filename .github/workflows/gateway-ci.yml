@@ -1,0 +1,53 @@
+name: Gateway CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  secrets-scan:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Run gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  deploy-lint:
+    name: Validate deploy scripts and configs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install shellcheck
+        run: sudo apt-get update -y && sudo apt-get install -y --no-install-recommends shellcheck
+
+      - name: Shell syntax & lint
+        run: |
+          bash -n deploy/*.sh deploy/deploy-cmd
+          shellcheck deploy/*.sh deploy/deploy-cmd
+
+      - name: Validate Docker Compose config
+        run: |
+          cp deploy/.env.example deploy/.env
+          trap 'rm -f deploy/.env' EXIT
+          GATEWAY_DOMAIN=gw.example.com ACME_EMAIL=ops@example.com \
+            docker compose -f deploy/docker-compose.yml config -q
+
+      - name: Validate Caddyfile
+        run: |
+          docker run --rm \
+            -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            -e GATEWAY_DOMAIN=gw.example.com \
+            -e ACME_EMAIL=ops@example.com \
+            caddy:2.10-alpine caddy validate --config /etc/caddy/Caddyfile
