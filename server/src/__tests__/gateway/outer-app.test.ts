@@ -2,6 +2,7 @@
 // edit), the two listeners get different roles, and upstream sees the body the
 // gate parsed and rewrote (its own parsers skip an already-parsed body).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { getDb } from '../../db/index.js';
 import { call, mintAppKey, startGatewayHarness, type GatewayHarness } from './helpers.js';
 
 let h: GatewayHarness;
@@ -25,15 +26,33 @@ describe('outer app around upstream createApp()', () => {
     expect(res.status).toBe(404);
   });
 
-  it('upstream routes the lane rewritten by the gate, not what the client sent', async () => {
-    // lane:fast → auto:gwtest-missing, a profile that doesn't exist, so
-    // upstream's router answers with an error naming the rewritten profile.
+  it('upstream routes the lane rewritten by the gate, and response rewrites back to lane:*', async () => {
+    const db = getDb();
+    const profile = db.prepare(
+      'SELECT name, auto_include_new_models FROM profiles WHERE LOWER(name) = LOWER(?)',
+    ).get('gwtest-missing') as { name: string; auto_include_new_models: number } | undefined;
+    expect(profile).toEqual({ name: 'gwtest-missing', auto_include_new_models: 0 });
+
     const res = await call(h.publicUrl, 'POST', '/v1/chat/completions', {
       key: chatKey,
       body: { model: 'lane:fast', messages: [{ role: 'user', content: 'hi' }] },
     });
+    // Upstream router answered (type: 'Error', empty seeded chain), proving the gate forwarded auto:gwtest-missing,
+    // and the response tap rewrote the error back to lane:fast without leaking gwtest-missing.
     expect(res.status).toBe(400);
-    expect(JSON.stringify(res.body)).toContain("Profile 'gwtest-missing' not found");
-    expect(JSON.stringify(res.body)).not.toContain('lane:fast');
+    expect(res.body.error.type).toBe('Error');
+    expect(res.body.error.message).toContain("Lane 'lane:fast' has no enabled models");
+    expect(JSON.stringify(res.body)).not.toContain('gwtest-missing');
+    expect(JSON.stringify(res.body)).not.toContain('Profile');
+
+    const logged = db.prepare(
+      'SELECT admitted, lane, status_code, outcome FROM gateway_request_log ORDER BY rowid DESC LIMIT 1',
+    ).get() as { admitted: number; lane: string; status_code: number; outcome: string };
+    expect(logged).toEqual({
+      admitted: 1,
+      lane: 'lane:fast',
+      status_code: 400,
+      outcome: 'client_error',
+    });
   });
 });

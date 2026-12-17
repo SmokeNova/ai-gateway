@@ -970,4 +970,71 @@ describe('GoogleProvider', () => {
       global.fetch = origFetch;
     }
   });
+
+  // GATEWAY: input_audio content parts map to Gemini inlineData for chat and stream.
+  describe('input_audio forwarding (gateway)', () => {
+    it('converts OpenAI input_audio parts (wav, mp3, and data URIs) into Gemini inlineData', async () => {
+      const fetchSpy = vi.spyOn(global, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          candidates: [{ content: { parts: [{ text: 'heard speech' }] }, finishReason: 'STOP' }],
+          usageMetadata: { promptTokenCount: 12, candidatesTokenCount: 4, totalTokenCount: 16 },
+        }),
+      } as any);
+
+      try {
+        await provider.chatCompletion('test-key', [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'transcribe' },
+              { type: 'input_audio', input_audio: { data: 'UklGRg==', format: 'wav' } },
+              { type: 'input_audio', input_audio: { data: 'SUQz', format: 'mp3' } },
+              { type: 'input_audio', input_audio: { data: 'data:audio/ogg;base64,T2dnUw==' } },
+            ] as any,
+          },
+        ], 'gemini-2.5-flash');
+
+        const body = JSON.parse((fetchSpy.mock.calls[0][1] as any).body);
+        const parts = body.contents[0].parts;
+        expect(parts).toEqual([
+          { text: 'transcribe' },
+          { inlineData: { mimeType: 'audio/wav', data: 'UklGRg==' } },
+          { inlineData: { mimeType: 'audio/mpeg', data: 'SUQz' } },
+          { inlineData: { mimeType: 'audio/ogg', data: 'T2dnUw==' } },
+        ]);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('forwards input_audio parts in streamChatCompletion', async () => {
+      const origFetch = global.fetch;
+      let capturedBody: any = null;
+      global.fetch = (async (_url: any, init: any) => {
+        capturedBody = JSON.parse(init.body);
+        return sseResponse([
+          'data: {"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}\n\n',
+          'data: {"candidates":[{"content":{"parts":[]},"finishReason":"STOP"}]}\n\n',
+        ]) as any;
+      }) as any;
+
+      try {
+        const chunks = await collect(provider.streamChatCompletion(
+          'test-key',
+          [{
+            role: 'user',
+            content: [{ type: 'input_audio', input_audio: { data: 'UklGRg==', format: 'webm' } }] as any,
+          }],
+          'gemini-2.5-flash',
+        ));
+        expect(chunks.length).toBeGreaterThan(0);
+        expect(capturedBody.contents[0].parts).toEqual([
+          { inlineData: { mimeType: 'audio/webm', data: 'UklGRg==' } },
+        ]);
+      } finally {
+        global.fetch = origFetch;
+      }
+    });
+  });
 });

@@ -99,9 +99,11 @@ describe('which keys are accepted publicly', () => {
 
   it('a configured app key reaches upstream', async () => {
     const res = await call(h.publicUrl, 'POST', '/v1/chat/completions', { key: chatKey, body: chat });
-    // Upstream answered (the test chain does not exist), so the gate let it through.
+    // Upstream answered (seeded empty chain), rewritten back to lane:fast without leaking gwtest-missing.
     expect(res.status).toBe(400);
-    expect(JSON.stringify(res.body)).toContain('gwtest-missing');
+    expect(JSON.stringify(res.body)).toContain('lane:fast');
+    expect(JSON.stringify(res.body)).toContain('no enabled models');
+    expect(JSON.stringify(res.body)).not.toContain('gwtest-missing');
   });
 
   it('two enabled keys sharing an app name → 403 app_ambiguous (fail closed)', async () => {
