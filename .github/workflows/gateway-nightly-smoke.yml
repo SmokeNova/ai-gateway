@@ -1,0 +1,111 @@
+name: Gateway Nightly Live Smoke
+
+on:
+  schedule:
+    # Run once nightly at 06:00 UTC to catch upstream free-tier breakage early.
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gateway-nightly-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: Nightly production smoke check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Run smoke probes against production gateway
+        id: smoke
+        env:
+          GATEWAY_PUBLIC_URL: ${{ secrets.GATEWAY_PUBLIC_URL }}
+          CANARY_APP_KEY: ${{ secrets.CANARY_APP_KEY }}
+          CANARY_CHAT_LANE: ${{ vars.CANARY_CHAT_LANE || 'lane:fast' }}
+          CANARY_EMBED_LANE: ${{ vars.CANARY_EMBED_LANE }}
+          CANARY_RUN_STT: ${{ vars.CANARY_RUN_STT || 'false' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GATEWAY_PUBLIC_URL}" ] || [ -z "${CANARY_APP_KEY}" ]; then
+            echo "GATEWAY_PUBLIC_URL or CANARY_APP_KEY secret not set; skipping smoke run."
+            exit 0
+          fi
+
+          BASE="${GATEWAY_PUBLIC_URL%/}"
+
+          echo "==> Checking public /livez"
+          LIVEZ_CODE="$(curl -sS -o /tmp/livez.json -w '%{http_code}' --max-time 15 "${BASE}/livez")"
+          test "${LIVEZ_CODE}" = "200"
+          grep -q '"ok"' /tmp/livez.json
+
+          echo "==> Checking /v1/models"
+          MODELS_CODE="$(curl -sS -o /tmp/models.json -w '%{http_code}' --max-time 15 \
+            -H "Authorization: Bearer ${CANARY_APP_KEY}" \
+            "${BASE}/v1/models")"
+          test "${MODELS_CODE}" = "200"
+
+          echo "==> Checking tiny chat probe on ${CANARY_CHAT_LANE}"
+          CHAT_CODE="$(curl -sS -o /tmp/chat.json -w '%{http_code}' --max-time 70 \
+            -H "Authorization: Bearer ${CANARY_APP_KEY}" \
+            -H "Content-Type: application/json" \
+            -d "{\"model\":\"${CANARY_CHAT_LANE}\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\",\"content\":\"Reply with OK.\"}]}" \
+            "${BASE}/v1/chat/completions")"
+          if [ "${CHAT_CODE}" != "200" ]; then
+            echo "Chat smoke probe returned HTTP ${CHAT_CODE}"
+            exit 1
+          fi
+
+          if [ -n "${CANARY_EMBED_LANE}" ]; then
+            echo "==> Checking embeddings probe on ${CANARY_EMBED_LANE}"
+            EMB_CODE="$(curl -sS -o /tmp/embed.json -w '%{http_code}' --max-time 35 \
+              -H "Authorization: Bearer ${CANARY_APP_KEY}" \
+              -H "Content-Type: application/json" \
+              -d "{\"model\":\"${CANARY_EMBED_LANE}\",\"input\":\"ping\"}" \
+              "${BASE}/v1/embeddings")"
+            if [ "${EMB_CODE}" != "200" ]; then
+              echo "Embeddings smoke probe returned HTTP ${EMB_CODE}"
+              exit 1
+            fi
+          fi
+
+          if [ "${CANARY_RUN_STT}" = "true" ]; then
+            echo "==> Checking tiny silent WAV STT probe"
+            # Generate valid 0.5s 8kHz mono PCM WAV cleanly with Python stdlib (no binary checked into git).
+            python3 - <<'PY'
+          import struct
+          sr, dur = 8000, 0.5
+          n = int(sr * dur)
+          data = b"\x00\x00" * n
+          hdr = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(data), b"WAVE", b"fmt ", 16, 1, 1, sr, sr * 2, 2, 16, b"data", len(data))
+          open("/tmp/silence.wav", "wb").write(hdr + data)
+          PY
+            STT_CODE="$(curl -sS -o /tmp/stt.json -w '%{http_code}' --max-time 65 \
+              -H "Authorization: Bearer ${CANARY_APP_KEY}" \
+              -F "file=@/tmp/silence.wav" \
+              -F "model=lane:stt" \
+              "${BASE}/v1/audio/transcriptions")"
+            if [ "${STT_CODE}" != "200" ]; then
+              echo "STT smoke probe returned HTTP ${STT_CODE}"
+              exit 1
+            fi
+          fi
+
+      - name: Notify Discord on smoke failure
+        if: failure()
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "${DISCORD_WEBHOOK_URL}" ]; then
+            echo "DISCORD_WEBHOOK_URL not configured; skipping notification."
+            exit 0
+          fi
+          curl -fsS -H "Content-Type: application/json" \
+            -d "{\"content\":\"**[ai-gateway] Nightly live smoke check failed**: ${RUN_URL}\"}" \
+            "${DISCORD_WEBHOOK_URL}" || true

@@ -33,6 +33,7 @@ services:
       HEALTH_CHECK_INTERVAL_MS: "900000"
       FREEAPI_DB_BACKUP_PATH: /app/server/data/backups/freeapi.db.enc
       FREEAPI_DB_BACKUP_INTERVAL_MS: "21600000"
+      GATEWAY_LOG_RETENTION_DAYS: "90"
     ports:
       - "127.0.0.1:3002:3002"
     volumes:

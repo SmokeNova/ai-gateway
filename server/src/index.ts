@@ -25,6 +25,7 @@ import { loadCacheFromDb } from './services/cache.js';
 import { installGracefulShutdown } from './lib/graceful-shutdown.js';
 // GATEWAY: server mode (docs/gateway/UPSTREAM_TOUCHPOINTS.md)
 import { createGatewayApp, loadGatewayRuntime } from './gateway/app.js';
+import { startGatewaySchedulers } from './gateway/alerts.js';
 import { initGatewayRuntime } from './gateway/bootstrap.js';
 import { startAdminListener } from './gateway/server.js';
 
@@ -86,6 +87,8 @@ async function main() {
 
   // GATEWAY: in server mode the gateway gate wraps upstream's app.
   const app = gateway ? createGatewayApp(config, gateway) : createApp(config);
+  // GATEWAY: periodic alert polling + retention cleanup handle.
+  let stopGatewaySchedulers: (() => void) | null = null;
 
   const onReady = (host: string) => () => {
     const display = host.includes(':') ? `[${host}]` : host;
@@ -99,6 +102,10 @@ async function main() {
     startBackupScheduler(scheduler);
     startCustomModelSync(getDb(), scheduler);
     startBuiltinModelDiscovery(getDb(), scheduler);
+    // GATEWAY: start alert polling and request-log retention pruning once at boot.
+    if (gateway && !stopGatewaySchedulers) {
+      stopGatewaySchedulers = startGatewaySchedulers(getDb(), scheduler, gateway);
+    }
 
     // Post-sleep recovery: while the host was suspended (laptop lid, VM
     // pause) timers and keep-alive sockets froze, so the first requests after
@@ -146,7 +153,12 @@ async function main() {
   }
   installGracefulShutdown({
     servers: () => servers.filter(s => s.listening),
-    closeDb: () => getDb().close?.(),
+    closeDb: () => {
+      // GATEWAY: cancel alert/retention timers before closing SQLite.
+      stopGatewaySchedulers?.();
+      stopGatewaySchedulers = null;
+      getDb().close?.();
+    },
     ...(gateway ? { graceMs: 50_000 } : {}),
   });
   server.on('error', (err: NodeJS.ErrnoException) => {
