@@ -6,8 +6,9 @@ import express from 'express';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createGate } from '../../gateway/gate/index.js';
 import { parseGatewayConfig } from '../../gateway/config.js';
+import { runGatewayMigrations } from '../../gateway/migrations/index.js';
 import { assessProviderUrl } from '../../lib/url-guard.js';
-import { initDb } from '../../db/index.js';
+import { initDb, getDb } from '../../db/index.js';
 import { call, mintAppKey, TEST_CONFIG } from './helpers.js';
 
 let server: Server;
@@ -17,6 +18,7 @@ let key: string;
 beforeAll(async () => {
   process.env.ENCRYPTION_KEY ??= '0'.repeat(64);
   initDb(':memory:');
+  runGatewayMigrations(getDb());
   key = mintAppKey('chat-app');
   const app = express();
   // adminPort 1: never the port these requests arrive on, so everything is public.
@@ -42,7 +44,7 @@ afterAll(() => new Promise<void>(r => server.close(() => r())));
 const firstMessage = { model: 'lane:fast', messages: [{ role: 'user', content: 'Hello, same opener for everyone' }] };
 
 describe('request headers', () => {
-  it('drops behaviour-changing headers and forces cache off', async () => {
+  it('drops behaviour-changing headers, replaces x-request-id, and forces cache off', async () => {
     const res = await call(baseUrl, 'POST', '/v1/chat/completions', {
       key, body: firstMessage,
       headers: {
@@ -61,9 +63,11 @@ describe('request headers', () => {
     expect(res.status).toBe(200);
     const seen = res.body.headers as Record<string, string>;
     for (const name of ['x-freellm-cache', 'x-freellm-routing-strategy', 'x-freellm-compress', 'x-freellm-task-type',
-      'idempotency-key', 'anthropic-version', 'x-request-id', 'x-some-future-header']) {
+      'idempotency-key', 'anthropic-version', 'x-some-future-header']) {
       expect(seen, name).not.toHaveProperty(name);
     }
+    expect(seen['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
+    expect(seen['x-request-id']).not.toBe('client-chosen');
     expect(seen['cache-control']).toBe('no-store');
     expect(seen['user-agent']).toBe('my-app/1.0');
     expect(seen.authorization).toBe(`Bearer ${key}`);

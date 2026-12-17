@@ -29,7 +29,7 @@ const ALLOWED_REQUEST_HEADERS = new Set([
   'x-forwarded-host',
 ]);
 
-export function neutraliseRequestHeaders(req: Request): void {
+export function neutraliseRequestHeaders(req: Request, requestId?: string): void {
   const headers = req.headers as IncomingHttpHeaders;
   for (const name of Object.keys(headers)) {
     if (!ALLOWED_REQUEST_HEADERS.has(name.toLowerCase())) delete headers[name];
@@ -41,6 +41,9 @@ export function neutraliseRequestHeaders(req: Request): void {
   // a hash of the first user message). A fresh id per request means nothing
   // one end user sent can be restored into another end user's request.
   headers['x-session-id'] = `gw-${randomUUID()}`;
+  if (requestId) {
+    headers['x-request-id'] = requestId;
+  }
   // Keep rawHeaders consistent with the cleaned object for anything that
   // reads them (multer/busboy read the parsed object; this is belt and braces).
   const raw: string[] = [];
