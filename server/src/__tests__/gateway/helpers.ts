@@ -5,8 +5,10 @@ import { createServer, type Server } from 'node:http';
 import { initDb, getDb, getUnifiedApiKey } from '../../db/index.js';
 import { encrypt } from '../../lib/crypto.js';
 import { loadConfig } from '../../lib/config.js';
+import { createSession, createUser, userCount } from '../../services/auth.js';
 import { hashClientProfileKey, mintClientProfileKey } from '../../lib/system-prompt.js';
 import { createGatewayApp } from '../../gateway/app.js';
+import { initGatewayRuntime } from '../../gateway/bootstrap.js';
 import { parseGatewayConfig, type GatewayConfig } from '../../gateway/config.js';
 
 export const TEST_CONFIG = {
@@ -38,7 +40,10 @@ async function listenEphemeral(server: Server): Promise<number> {
   return (server.address() as { port: number }).port;
 }
 
-export async function startGatewayHarness(rawConfig: unknown = TEST_CONFIG): Promise<GatewayHarness> {
+export async function startGatewayHarness(
+  rawConfig: unknown = TEST_CONFIG,
+  opts: { publicIpRpm?: number } = {},
+): Promise<GatewayHarness> {
   process.env.ENCRYPTION_KEY ??= '0'.repeat(64);
   initDb(':memory:');
   const config = parseGatewayConfig(rawConfig);
@@ -48,7 +53,14 @@ export async function startGatewayHarness(rawConfig: unknown = TEST_CONFIG): Pro
   const adminServer = createServer();
   const publicPort = await listenEphemeral(publicServer);
   const adminPort = await listenEphemeral(adminServer);
-  const app = createGatewayApp(loadConfig(), { adminPort, adminHost: null, config });
+  const runtime = {
+    adminPort,
+    adminHost: null,
+    config,
+    publicIpRpm: opts.publicIpRpm ?? 0,
+  };
+  initGatewayRuntime(getDb(), runtime);
+  const app = createGatewayApp(loadConfig(), runtime);
   publicServer.on('request', app);
   adminServer.on('request', app);
 
@@ -67,6 +79,17 @@ export async function startGatewayHarness(rawConfig: unknown = TEST_CONFIG): Pro
       ]);
     },
   };
+}
+
+/** Create or reuse a dashboard admin user and return an opaque session token. */
+export function mintAdminSession(email = 'gateway-admin@example.com'): string {
+  const db = getDb();
+  if (userCount() === 0) {
+    const user = createUser(email, 'correct-horse-battery-staple');
+    return createSession(user.userId);
+  }
+  const existing = db.prepare('SELECT id FROM users ORDER BY id ASC LIMIT 1').get() as { id: number };
+  return createSession(existing.id);
 }
 
 /** Create an enabled client profile (an app key) and return its plaintext key. */

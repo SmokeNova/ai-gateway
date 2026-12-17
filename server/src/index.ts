@@ -25,6 +25,7 @@ import { loadCacheFromDb } from './services/cache.js';
 import { installGracefulShutdown } from './lib/graceful-shutdown.js';
 // GATEWAY: server mode (docs/gateway/UPSTREAM_TOUCHPOINTS.md)
 import { createGatewayApp, loadGatewayRuntime } from './gateway/app.js';
+import { initGatewayRuntime } from './gateway/bootstrap.js';
 import { startAdminListener } from './gateway/server.js';
 
 // Before any other statement runs, so no provider key can reach stdout — users
@@ -52,6 +53,8 @@ async function main() {
   }
   initDb(config.dbPath ?? undefined);
   applyDeclarativeConfigFromEnv();
+  // GATEWAY: run gateway migrations, mark interrupted in-flight requests, and sync app policies.
+  if (gateway) initGatewayRuntime(getDb(), gateway);
   // After initDb: the unknown-model half of this check reads the catalog.
   warnOnRoutingOverrideDrift();
 

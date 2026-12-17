@@ -1,6 +1,6 @@
 # AI Gateway — Implementation Plan (thin fork of freellmapi)
 
-> **Status:** v3.1. M0, M1, and M2 repo deliverables done ([ANALYSIS.md](ANALYSIS.md), [M1](milestones/M1.md), [M2](milestones/M2.md)); VM provisioning & live drill pending operator setup. Next: M3.
+> **Status:** v3.1. M0, M1, M2 (repo scripts/CI), and M3 done ([ANALYSIS.md](ANALYSIS.md), [M1](milestones/M1.md), [M2](milestones/M2.md), [M3](milestones/M3.md)). Next: M4.
 > **Written:** 2026-11-22 · **Revised:** 2026-11-22 (v3)
 > **Repo:** [`SmokeNova/ai-gateway`](https://github.com/SmokeNova/ai-gateway), a GitHub fork of [`tashfeenahmed/freellmapi`](https://github.com/tashfeenahmed/freellmapi) (MIT, TypeScript: Express 5 + SQLite + React/Vite dashboard). Based on upstream release **v0.16.38** (2026-11-21).
 > **Background:** [research/AI_GATEWAY_RESEARCH_REPORT.md](research/AI_GATEWAY_RESEARCH_REPORT.md), [research/ARCHITECTURE_AND_PROVIDERS_DEEP_DIVE.md](research/ARCHITECTURE_AND_PROVIDERS_DEEP_DIVE.md). The earlier build-from-scratch plan is kept as [research/FROM_SCRATCH_PLAN.md](research/FROM_SCRATCH_PLAN.md) (deferred "Option C").

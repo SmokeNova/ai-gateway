@@ -5,7 +5,8 @@ export type GatewayErrorType =
   | 'authentication_error'
   | 'permission_error'
   | 'not_found_error'
-  | 'request_too_large';
+  | 'request_too_large'
+  | 'rate_limit_error';
 
 /** OpenAI-style error body, the shape every OpenAI SDK already parses. */
 export function sendGatewayError(
@@ -14,8 +15,12 @@ export function sendGatewayError(
   type: GatewayErrorType,
   code: string,
   message: string,
+  extraHeaders?: Record<string, string>,
 ): void {
   if (res.headersSent) return;
+  if (extraHeaders) {
+    for (const [k, v] of Object.entries(extraHeaders)) res.setHeader(k, v);
+  }
   res.status(status).json({ error: { message, type, code } });
 }
 

@@ -92,14 +92,18 @@ describe('public port sweep over every upstream route path', () => {
   let h: GatewayHarness;
   let key: string;
   beforeAll(async () => {
-    h = await startGatewayHarness();
+    h = await startGatewayHarness(undefined, { publicIpRpm: 0 });
     key = mintAppKey('chat-app');
   });
   afterAll(() => h.close());
 
   it('only allowlisted method+path pairs are anything but 404', async () => {
     const allow = new Set(PUBLIC_ROUTES.map(r => `${r.method} ${r.path}`));
-    const candidates = new Set<string>();
+    const candidates = new Set<string>([
+      '/api/gateway/apps',
+      '/api/gateway/apps/1/policy',
+      '/api/gateway/analytics/apps',
+    ]);
     for (const p of routerPathLiterals()) {
       for (const prefix of ['', '/v1', '/api']) candidates.add(`${prefix}${p === '/' ? '' : p}` || '/');
     }

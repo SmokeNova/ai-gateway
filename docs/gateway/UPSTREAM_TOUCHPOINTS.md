@@ -11,7 +11,7 @@ Our own code lives in `server/src/gateway/` and `server/src/__tests__/gateway/`;
 
 | File | Edit | Why | Added in |
 |---|---|---|---|
-| `server/src/index.ts` | 2 imports; `loadGatewayRuntime(config)` after `loadConfig()`; `createGatewayApp` instead of `createApp` when server mode is on; admin listener pushed into `servers`; `graceMs: 50_000` in server mode | Server mode: gate in front of upstream's app, second (admin) port, longer drain for streams. With `GATEWAY_SERVER_MODE` off every line is a no-op | M1 |
+| `server/src/index.ts` | 3 imports; `loadGatewayRuntime(config)` after `loadConfig()`; `initGatewayRuntime(getDb(), gateway)` after `applyDeclarativeConfigFromEnv()`; `createGatewayApp` instead of `createApp` when server mode is on; admin listener pushed into `servers`; `graceMs: 50_000` in server mode | Server mode: gate + admin API in front of upstream's app, gateway migrations/policy sync at boot, second (admin) port, longer drain for streams. With `GATEWAY_SERVER_MODE` off every line is a no-op | M1, M3 |
 
 **Not touched, on purpose:** `server/src/app.ts`. The gate wraps upstream's `createApp()` from the outside (`server/src/gateway/app.ts`), and upstream's JSON parsers skip a body the gate already parsed.
 
