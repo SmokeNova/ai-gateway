@@ -45,7 +45,7 @@ jobs:
           OWNER_LOWER="$(printf '%s' '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
           IMAGE="ghcr.io/${OWNER_LOWER}/ai-gateway"
           IS_STABLE="true"
-          if [[ "$TAG" == *-* && "$TAG" != gateway-v*-* ]] || [[ "${TAG#gateway-v}" == *-* ]]; then
+          if [[ "${TAG#gateway-v}" == *-* ]]; then
             IS_STABLE="false"
           fi
 
